@@ -1,0 +1,6 @@
+name = "time-tracker"
+main = "worker.mjs"
+compatibility_date = "2025-09-03"
+workers_dev = true
+# Set NOTION_DATA_SOURCE_ID in the dashboard or via a deployment-specific variable.
+# Store NOTION_TOKEN, APP_TOKEN and optional SHORTCUT_TOKEN as secrets only.
