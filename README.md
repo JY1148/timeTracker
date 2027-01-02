@@ -33,7 +33,7 @@ Settings → Variables and Secrets：
 
 可用本地终端命令 `openssl rand -hex 32` 分别生成两个随机密钥。请将它们保存于密码管理器，不要提交或分享。变量保存后选 Deploy。Worker 使用固定来源 https://jy1148.github.io，认证密钥校验独立于 CORS。打开 Worker 根网址应收到服务状态；未授权访问 /api/state 应返回 401。
 
-也可以把此 repo 连到 Cloudflare 的 Git 部署，根目录设为 worker，部署命令 `npx wrangler deploy`。示例 `wrangler.toml` 位于 worker 目录，无任何凭证。
+Git 部署：Root directory 设为仓库根目录（`/`），Build command 留空，Deploy command 为 `npx wrangler deploy`。根目录 `wrangler.toml` 指向 `worker/worker.mjs`，不包含静态 assets 或凭证。部署完成后，Worker 根网址应返回 `{"service":"Time Tracker API","version":2}`。如果网页提示 APP_TOKEN missing or invalid，请检查 Production 的运行时 Variables and Secrets（而不是 Build Variables）；两个 Token 应使用 Secret 类型。
 
 ### 3. 网页
 
