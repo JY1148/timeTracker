@@ -110,21 +110,92 @@ async function action(env,rows,input,shortcut=false){
   }else fail(400,'Unsupported action');
   return stateOf(rows);
 }
+
+// Counter endpoints. Each increment is an append-only event, not a read/modify/write total.
+const typeFilter=kind=>({property:'Type',select:{equals:kind}});
+const idFilter=id=>({property:'Record ID',rich_text:{equals:id}});
+function counterRow(page){
+  const p=page.properties||{},kind=p.Type?.select?.name;
+  if(kind==='Category'){const r=row(page);if(!r)fail(409,'Invalid category in Notion');return r}
+  if(kind!=='Count')return null;
+  const id=getText(p,'Record ID'),categoryId=getText(p,'Category ID'),at=Date.parse(p.Start?.date?.start||'');
+  if(!ID.test(id)||!ID.test(categoryId)||!Number.isFinite(at)||p.Count?.number!==1)fail(409,'Invalid counter event in Notion');
+  return {kind,id,categoryId,at,pageId:page.id};
+}
+async function counterRows(env,filter){
+  const rows=[];let cursor,steps=0;do{
+    const query={page_size:100,filter};if(cursor)query.start_cursor=cursor;
+    const data=await notion(env,'/data_sources/'+encodeURIComponent(env.NOTION_DATA_SOURCE_ID)+'/query','POST',query);
+    for(const p of data.results){const r=counterRow(p);if(r)rows.push(r)}
+    cursor=data.has_more?data.next_cursor:null;
+    if(++steps>=20&&cursor)fail(503,'Too many records for this request; narrow the date range');
+  }while(cursor);
+  const seen=new Set();for(const r of rows){if(seen.has(r.id))fail(409,'Duplicate record ID in Notion; inspect the database');seen.add(r.id)}
+  return rows;
+}
+const counterCategory=r=>({id:r.id,name:r.name,color:r.color});
+const counterEvent=r=>({id:r.id,categoryId:r.categoryId,at:r.at,count:1});
+async function counterState(env,params){
+  const fromRaw=params.get('from'),toRaw=params.get('to'),from=Number(fromRaw),to=Number(toRaw);
+  if(fromRaw===null||toRaw===null||!Number.isFinite(from)||!Number.isFinite(to)||from<0||to<=from||to-from>172800000||from>Date.now()+172800000)fail(400,'Invalid counter date window');
+  const rows=await counterRows(env,{or:[typeFilter('Category'),{and:[typeFilter('Count'),{property:'Start',date:{on_or_after:new Date(from).toISOString()}},{property:'Start',date:{before:new Date(to).toISOString()}}]}]});
+  return {categories:rows.filter(r=>r.kind==='Category').map(counterCategory),events:rows.filter(r=>r.kind==='Count').map(counterEvent)};
+}
+async function counterCreate(env,properties){
+  const page=await notion(env,'/pages','POST',{parent:{type:'data_source_id',data_source_id:env.NOTION_DATA_SOURCE_ID},properties});
+  const r=counterRow(page);if(!r)fail(502,'Created counter record could not be read; refresh before retrying');return r;
+}
+async function counterAction(env,input,shortcut=false){
+  const op=shortcut?'increment':input.op;
+  if(op==='increment'){
+    const id=validateId(input.id||(shortcut?crypto.randomUUID():'')),categoryId=validateId(input.categoryId);
+    const at=input.at===undefined?Date.now():input.at;
+    if(!timestamp(at)||at<0)fail(400,'Invalid counter timestamp');
+    const rows=await counterRows(env,{or:[{and:[typeFilter('Category'),idFilter(categoryId)]},{and:[typeFilter('Count'),idFilter(id)]}]});
+    const previous=rows.find(r=>r.kind==='Count'&&r.id===id);
+    const cat=category(rows,categoryId);
+    if(previous){if(previous.categoryId!==categoryId||(input.at!==undefined&&previous.at!==at))fail(409,'Counter record ID conflict');return {ok:true,category:cat.name,event:counterEvent(previous)}}
+    const r=await counterCreate(env,{Name:title(cat.name),Type:{select:{name:'Count'}},'Record ID':rt(id),'Category ID':rt(categoryId),Start:date(at),Count:{number:1}});
+    return {ok:true,category:cat.name,event:counterEvent(r)};
+  }
+  if(shortcut)fail(400,'Shortcut can only increment a counter');
+  if(op==='category'){
+    const id=validateId(input.id),name=typeof input.name==='string'?input.name.trim():'',color=input.color;
+    if(!name||name.length>30||!COLOR.test(color||''))fail(400,'Invalid category');
+    const rows=await counterRows(env,{and:[typeFilter('Category'),idFilter(id)]});
+    if(rows.length){const c=rows[0];if(c.name!==name||c.color!==color)fail(409,'Category ID conflict');return {ok:true,category:counterCategory(c)}}
+    const r=await counterCreate(env,{Name:title(name),Type:{select:{name:'Category'}},'Record ID':rt(id),'Category ID':rt(id),Color:rt(color)});
+    return {ok:true,category:counterCategory(r)};
+  }
+  if(op==='delete'){
+    const id=validateId(input.id),rows=await counterRows(env,{and:[typeFilter('Count'),idFilter(id)]});
+    if(rows.length)await notion(env,'/pages/'+rows[0].pageId,'PATCH',{archived:true});
+    return {ok:true,id};
+  }
+  fail(400,'Unsupported counter action');
+}
+
 export default {
   async fetch(req,env){
     const origin=req.headers.get('Origin')||'',path=new URL(req.url).pathname;
     if(origin&&origin!==ORIGIN)return reply({error:'Origin not allowed'},403);
     if(req.method==='OPTIONS')return new Response(null,{status:204,headers:reply({},200,origin).headers});
-    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:2},200,origin);
+    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:3},200,origin);
     const authorization=req.headers.get('Authorization')||'';const token=authorization.startsWith('Bearer ')?authorization.slice(7):'';
-    const shortcut=path==='/api/shortcut';
+    const shortcut=path==='/api/shortcut'||path==='/api/shortcut/count';
     const configured=shortcut?env.SHORTCUT_TOKEN:env.APP_TOKEN;
     const secret=typeof configured==='string'?configured.trim():'';
     if(secret.length<32||new TextEncoder().encode(secret).length>512)return reply({error:shortcut?'SHORTCUT_TOKEN is not configured correctly in the deployed Worker':'APP_TOKEN is missing or invalid in the deployed Worker. Check production Variables and Secrets, then deploy again.'},503,origin);
     if(!equalSecret(token.trim(),secret))return reply({error:'Unauthorized: access key does not match the deployed Worker secret'},401,origin);
     try{
+      if(path==='/api/counters'&&req.method==='GET')return reply(await counterState(env,new URL(req.url).searchParams),200,origin);
+      if((path==='/api/counters/action'||path==='/api/shortcut/count')&&req.method==='POST'){
+        const raw=await req.text();if(raw.length>8192)fail(413,'Request is too large');
+        let input;try{input=JSON.parse(raw)}catch{fail(400,'Invalid JSON')};if(!input||typeof input!=='object'||Array.isArray(input))fail(400,'Invalid request');
+        return reply(await counterAction(env,input,path==='/api/shortcut/count'),200,origin);
+      }
       if(path==='/api/state'&&req.method==='GET')return reply(stateOf(await snapshot(env)),200,origin);
-      if((path==='/api/action'||shortcut)&&req.method==='POST'){
+      if((path==='/api/action'||path==='/api/shortcut')&&req.method==='POST'){
         const raw=await req.text();if(raw.length>8192)fail(413,'Request is too large');
         let input;try{input=JSON.parse(raw)}catch{fail(400,'Invalid JSON')};if(!input||typeof input!=='object'||Array.isArray(input))fail(400,'Invalid request');
         if(shortcut&&!['start','stop'].includes(input.op))fail(400,'Shortcut can only start or stop timers');
