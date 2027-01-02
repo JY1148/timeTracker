@@ -1,5 +1,5 @@
 // Time Tracker API — deploy as a Cloudflare ES module Worker.
-// Required secrets: NOTION_TOKEN, APP_TOKEN. Optional SHORTCUT_TOKEN.
+// Required secrets: NOTION_TOKEN, APP_TOKEN. Optional SHORTCUT_TOKEN, COUNTER_TOKEN.
 // Required variable: NOTION_DATA_SOURCE_ID. Never put secrets in source control.
 const ORIGIN = 'https://jy1148.github.io';
 const NV = '2025-09-03';
@@ -119,8 +119,9 @@ function counterRow(page){
   if(kind==='Category'){const r=row(page);if(!r)fail(409,'Invalid category in Notion');return r}
   if(kind!=='Count')return null;
   const id=getText(p,'Record ID'),categoryId=getText(p,'Category ID'),at=Date.parse(p.Start?.date?.start||'');
-  if(!ID.test(id)||!ID.test(categoryId)||!Number.isFinite(at)||p.Count?.number!==1)fail(409,'Invalid counter event in Notion');
-  return {kind,id,categoryId,at,pageId:page.id};
+  const count=p.Count?.number;
+  if(!ID.test(id)||!ID.test(categoryId)||!Number.isFinite(at)||!Number.isInteger(count)||count<1||count>10)fail(409,'Invalid counter event in Notion');
+  return {kind,id,categoryId,at,count,pageId:page.id};
 }
 async function counterRows(env,filter){
   const rows=[];let cursor,steps=0;do{
@@ -134,7 +135,7 @@ async function counterRows(env,filter){
   return rows;
 }
 const counterCategory=r=>({id:r.id,name:r.name,color:r.color});
-const counterEvent=r=>({id:r.id,categoryId:r.categoryId,at:r.at,count:1});
+const counterEvent=r=>({id:r.id,categoryId:r.categoryId,at:r.at,count:r.count});
 async function counterState(env,params){
   const fromRaw=params.get('from'),toRaw=params.get('to'),from=Number(fromRaw),to=Number(toRaw);
   if(fromRaw===null||toRaw===null||!Number.isFinite(from)||!Number.isFinite(to)||from<0||to<=from||to-from>172800000||from>Date.now()+172800000)fail(400,'Invalid counter date window');
@@ -149,13 +150,15 @@ async function counterAction(env,input,shortcut=false){
   const op=shortcut?'increment':input.op;
   if(op==='increment'){
     const id=validateId(input.id||(shortcut?crypto.randomUUID():'')),categoryId=validateId(input.categoryId);
+    const amount=input.amount===undefined?1:input.amount;
+    if(!Number.isInteger(amount)||amount<1||amount>10)fail(400,'Invalid count amount');
     const at=input.at===undefined?Date.now():input.at;
     if(!timestamp(at)||at<0)fail(400,'Invalid counter timestamp');
     const rows=await counterRows(env,{or:[{and:[typeFilter('Category'),idFilter(categoryId)]},{and:[typeFilter('Count'),idFilter(id)]}]});
     const previous=rows.find(r=>r.kind==='Count'&&r.id===id);
     const cat=category(rows,categoryId);
-    if(previous){if(previous.categoryId!==categoryId||(input.at!==undefined&&previous.at!==at))fail(409,'Counter record ID conflict');return {ok:true,category:cat.name,event:counterEvent(previous)}}
-    const r=await counterCreate(env,{Name:title(cat.name),Type:{select:{name:'Count'}},'Record ID':rt(id),'Category ID':rt(categoryId),Start:date(at),Count:{number:1}});
+    if(previous){if(previous.categoryId!==categoryId||previous.count!==amount||(input.at!==undefined&&previous.at!==at))fail(409,'Counter record ID conflict');return {ok:true,category:cat.name,event:counterEvent(previous)}}
+    const r=await counterCreate(env,{Name:title(cat.name),Type:{select:{name:'Count'}},'Record ID':rt(id),'Category ID':rt(categoryId),Start:date(at),Count:{number:amount}});
     return {ok:true,category:cat.name,event:counterEvent(r)};
   }
   if(shortcut)fail(400,'Shortcut can only increment a counter');
@@ -180,14 +183,24 @@ export default {
     const origin=req.headers.get('Origin')||'',path=new URL(req.url).pathname;
     if(origin&&origin!==ORIGIN)return reply({error:'Origin not allowed'},403);
     if(req.method==='OPTIONS')return new Response(null,{status:204,headers:reply({},200,origin).headers});
-    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:3},200,origin);
+    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:4},200,origin);
     const authorization=req.headers.get('Authorization')||'';const token=authorization.startsWith('Bearer ')?authorization.slice(7):'';
-    const shortcut=path==='/api/shortcut'||path==='/api/shortcut/count';
-    const configured=shortcut?env.SHORTCUT_TOKEN:env.APP_TOKEN;
+    const shortcut=path==='/api/shortcut'||path==='/api/shortcut/count'||path==='/api/shortcut/widget';
+    const counterClient=path==='/api/shortcut/count'||path==='/api/shortcut/widget';
+    const configured=counterClient?env.COUNTER_TOKEN:shortcut?env.SHORTCUT_TOKEN:env.APP_TOKEN;
     const secret=typeof configured==='string'?configured.trim():'';
-    if(secret.length<32||new TextEncoder().encode(secret).length>512)return reply({error:shortcut?'SHORTCUT_TOKEN is not configured correctly in the deployed Worker':'APP_TOKEN is missing or invalid in the deployed Worker. Check production Variables and Secrets, then deploy again.'},503,origin);
-    if(!equalSecret(token.trim(),secret))return reply({error:'Unauthorized: access key does not match the deployed Worker secret'},401,origin);
+    const legacyCounter=path==='/api/shortcut/count'&&equalSecret(token.trim(),env.SHORTCUT_TOKEN);
+    if((secret.length<32||new TextEncoder().encode(secret).length>512)&&!legacyCounter)return reply({error:counterClient?'COUNTER_TOKEN is not configured correctly in the deployed Worker':shortcut?'SHORTCUT_TOKEN is not configured correctly in the deployed Worker':'APP_TOKEN is missing or invalid in the deployed Worker. Check production Variables and Secrets, then deploy again.'},503,origin);
+    if(!equalSecret(token.trim(),secret)&&!legacyCounter)return reply({error:'Unauthorized: access key does not match the deployed Worker secret'},401,origin);
     try{
+      // Read-only widget summary with the restricted shortcut credential.
+      if(path==='/api/shortcut/widget'&&req.method==='GET'){
+        const params=new URL(req.url).searchParams;
+        const data=await counterState(env,params);
+        const totals=Object.create(null);
+        for(const event of data.events)totals[event.categoryId]=(totals[event.categoryId]||0)+event.count;
+        return reply({categories:data.categories,totals},200,origin);
+      }
       if(path==='/api/counters'&&req.method==='GET')return reply(await counterState(env,new URL(req.url).searchParams),200,origin);
       if((path==='/api/counters/action'||path==='/api/shortcut/count')&&req.method==='POST'){
         const raw=await req.text();if(raw.length>8192)fail(413,'Request is too large');
