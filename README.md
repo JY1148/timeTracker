@@ -20,7 +20,7 @@
 
 ### 2. Cloudflare
 
-在 [Cloudflare Dashboard](https://dash.cloudflare.com/) 的 Workers & Pages 创建名为 time-tracker 的 Worker。用 [worker.mjs](worker/worker.mjs) 的完整内容替换示例代码，保存并部署（ES module）。
+在 [Cloudflare Dashboard](https://dash.cloudflare.com/) 的 Workers & Pages 创建名为 timetracker 的 Worker。用 [worker.mjs](worker/worker.mjs) 的完整内容替换示例代码，保存并部署（ES module）。
 
 Settings → Variables and Secrets：
 
