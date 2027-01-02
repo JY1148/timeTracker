@@ -15,7 +15,7 @@
 
 ## Cloudflare Worker
 
-Git deployment: Root directory /, build command 留空, deploy command `npx wrangler deploy`。根目录 wrangler.toml 指向 worker/worker.mjs。Worker 名为 timetracker。版本检查：`https://timetracker.yanjinzhou0624.workers.dev/` 应返回 `{"service":"Time Tracker API","version":3}`。
+Git deployment: Root directory /, build command 留空, deploy command `npx wrangler deploy`。根目录 wrangler.toml 指向 worker/worker.mjs。Worker 名为 timetracker。版本检查：`https://timetracker.yanjinzhou0624.workers.dev/` 应返回 `{"service":"Time Tracker API","version":4}`。
 
 生产运行时变量：NOTION_TOKEN、APP_TOKEN（Secrets）；NOTION_DATA_SOURCE_ID（Variable 或 Secret）。SHORTCUT_TOKEN 为独立可选 Secret。所有 Token 不进入公开代码或构建日志。Notion integration 仅授权 Time Tracker 数据库，具有读取、插入、更新能力。网页右上角连接 Worker URL 和 APP_TOKEN；Token 只保留在当前页面内存中。
 
@@ -33,3 +33,11 @@ Git deployment: Root directory /, build command 留空, deploy command `npx wran
 `node worker/worker.test.mjs`（历史接口），`node worker/counter.test.mjs`（计数、身份验证、去重、历史过滤和快捷指令）。
 
 Notion 没有跨请求唯一约束，重复 ID 顺序重试会去重，但严格同时重试仍可能创建重复行；此时会报告冲突。不同点击使用不同记录 ID，不竞争同一个计数值。云端同步仍受 Notion API 速率限制；待同步事件持久化到当前浏览器并支持重试。生产端到端验证需要实际部署后的个人 APP_TOKEN，Token 不提交仓库。
+
+## iPhone App 与交互式小组件（试用版）
+
+源码与安装步骤见 [ios/README.md](ios/README.md)。App 支持现有 Notion 类别的 +1、+5、+10；大号主屏幕小组件显示最多五个类别的当天数量，各有一个 +1 按钮。两者直接调用同一个 Worker。原有网页和计时器仍然可用。
+
+请先部署此仓库的新版 Worker，再配置单独的 COUNTER_TOKEN。新版 Worker 增加 `GET /api/shortcut/widget?from=<毫秒时间戳>&to=<毫秒时间戳>`，只返回类别及指定日期窗口内的计数汇总；`POST /api/shortcut/count` 可发送 `{"categoryId":"work","amount":5,"id":"唯一UUID"}`，单条记录增加 5。旧请求不带 amount 时仍加 1。
+
+试用版采用小组件独立配置，避免 App Groups 签名要求：App 的密钥存在本机 Keychain，小组件的受限密钥需在小组件编辑界面再输入一次。不要把密钥提交到 GitHub、分享含密钥的小组件配置或在截图中展示。类别名称从 Worker 读取；五个类别 ID 暂由小组件设置中填写。月历、年历与可编辑名称尚未进入此试用版。
