@@ -1,0 +1,7 @@
+name = "timetracker"
+main = "worker/worker.mjs"
+compatibility_date = "2025-09-03"
+workers_dev = true
+keep_vars = true
+# API-only Worker. Do not configure a static assets directory here.
+# Configure NOTION_DATA_SOURCE_ID and secret tokens in the Cloudflare dashboard.
