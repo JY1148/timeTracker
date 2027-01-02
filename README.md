@@ -1,50 +1,35 @@
-# timeTracker
+# Daily Counter (timeTracker)
 
-手机优先的个人分类计时器。原生 HTML、CSS、JavaScript，无需构建。[打开网页](https://jy1148.github.io/timeTracker/)。
+手机优先的个人分类计数器。[打开网页](https://jy1148.github.io/timeTracker/) · [旧计时器](https://jy1148.github.io/timeTracker/timer.html)。
 
 ## 功能
 
-- 分类计时、补记、日期切换、时间分布和明细。
-- 本地模式继续有效；连接云端后，计时（包括进行中的计时）和分类保存在 Notion。
-- 可按需导入本浏览器的已完成记录，保留本地副本。
-- 同一浏览器存储的历史数据按日期切分，手动记录允许重叠。
-- Worker 接受单用户独立访问密钥，Notion Token 只在服务器端。
+- 每个类别一个 +1 按钮，按本地日历日期统计次数及明细。
+- 自定义类别、查看历史、撤销已完成记录。
+- 云端模式每次点击向 Notion 追加一条独立时间事件；网页即时显示待同步计数，串行发送，失败时保留队列并可重试。
+- 旧计时记录和类别不转换、不删除；旧页面仍使用原计时功能。本地计数使用独立存储，不自动上传。
 
-## 首次连接真实云端
+## Notion Schema
 
-### 1. Notion
+共用既有数据库和类别。Type = Category、Session（历史计时）或 Count（单次加一）。Count 事件：Name（类别名），Record ID（独立请求 ID），Category ID，Start（时间戳），Count（数字 1）。计数查询按日期范围分页，仅返回分类与当天 Count 事件。
 
-数据库已创建。创建 internal integration（在 [Notion Integrations](https://www.notion.so/my-integrations)），启用读取、插入、更新内容能力，仅授权 Time Tracker 数据库。在数据库的 Connections 菜单添加这个 integration。不要公开数据库，不要把 integration token 复制到仓库或网页。
+## Cloudflare Worker
 
-数据库属性固定为 Name (title), Type (select: Category/Session), Record ID (rich text), Category ID (rich text), Color (rich text), Start/End (date), Duration (min) (number)。默认六个分类已经初始化。
+Git deployment: Root directory /, build command 留空, deploy command `npx wrangler deploy`。根目录 wrangler.toml 指向 worker/worker.mjs。Worker 名为 timetracker。版本检查：`https://timetracker.yanjinzhou0624.workers.dev/` 应返回 `{"service":"Time Tracker API","version":3}`。
 
-### 2. Cloudflare
+生产运行时变量：NOTION_TOKEN、APP_TOKEN（Secrets）；NOTION_DATA_SOURCE_ID（Variable 或 Secret）。SHORTCUT_TOKEN 为独立可选 Secret。所有 Token 不进入公开代码或构建日志。Notion integration 仅授权 Time Tracker 数据库，具有读取、插入、更新能力。网页右上角连接 Worker URL 和 APP_TOKEN；Token 只保留在当前页面内存中。
 
-在 [Cloudflare Dashboard](https://dash.cloudflare.com/) 的 Workers & Pages 创建名为 timetracker 的 Worker。用 [worker.mjs](worker/worker.mjs) 的完整内容替换示例代码，保存并部署（ES module）。
+## iPhone 快捷指令：一键 +1
 
-Settings → Variables and Secrets：
+1. 在 Mac 的仓库目录运行 `openssl rand -hex 32` 生成独立密钥，将其保存于密码管理器。执行 `npx wrangler secret put SHORTCUT_TOKEN --name timetracker`，按提示输入该密钥。
+2. iPhone 快捷指令创建一个新指令。添加“获取 URL 内容”（Get Contents of URL），URL:
+   `https://timetracker.yanjinzhou0624.workers.dev/api/shortcut/count`
+3. Method: POST。Headers: Authorization = Bearer <SHORTCUT_TOKEN>；Content-Type = application/json。
+4. Request Body: JSON；键 categoryId (Text)，值 work（也可以用网页底部“iPhone 快捷指令”提供的实际类别 ID）。默认 ID: work, learn, exercise, family, rest, other。
+5. 可选：每次运行生成独立 UUID，作为 JSON 的 id；同一次网络重试应复用该 ID。返回 JSON 的 ok 为 true 表示成功，可据此显示通知。添加到主屏幕。不要分享含密钥的快捷指令。SHORTCUT_TOKEN 仅授权新增计数，不允许读取或删除数据。
 
-| Name | Type | Value |
-| --- | --- | --- |
-| NOTION_TOKEN | Secret | Notion internal integration token |
-| NOTION_DATA_SOURCE_ID | Text | Time Tracker 的 data source ID（不是 database/page ID） |
-| APP_TOKEN | Secret | 自己生成的随机访问密钥，至少 32 字符 |
-| SHORTCUT_TOKEN | Secret (optional) | 另一个独立随机密钥，仅供快捷指令使用 |
+## 测试
 
-可用本地终端命令 `openssl rand -hex 32` 分别生成两个随机密钥。请将它们保存于密码管理器，不要提交或分享。变量保存后选 Deploy。Worker 使用固定来源 https://jy1148.github.io，认证密钥校验独立于 CORS。打开 Worker 根网址应收到服务状态；未授权访问 /api/state 应返回 401。
+`node worker/worker.test.mjs`（历史接口），`node worker/counter.test.mjs`（计数、身份验证、去重、历史过滤和快捷指令）。
 
-Git 部署：Root directory 设为仓库根目录（`/`），Build command 留空，Deploy command 为 `npx wrangler deploy`。根目录 `wrangler.toml` 指向 `worker/worker.mjs`，不包含静态 assets 或凭证。部署完成后，Worker 根网址应返回 `{"service":"Time Tracker API","version":2}`。如果网页提示 APP_TOKEN missing or invalid，请检查 Production 的运行时 Variables and Secrets（而不是 Build Variables）；两个 Token 应使用 Secret 类型。
-
-### 3. 网页
-
-点击右上角「本地模式 · 连接云端」，输入该 Worker 的 HTTPS workers.dev 根网址及 APP_TOKEN。连接后才写入云端，不会自动上传历史。通过「导入本地记录」自主选择上传。网址记在本地，APP_TOKEN 仅保留在当前网页内存中；刷新后需重新输入（可用密码管理器填充）。这种设计避免在共享的 github.io origin 上保存长期凭证。另一台设备连接相同 API 即可同步。
-
-### 4. iPhone 快捷指令（可选）
-
-使用「获取 URL 内容」发送 POST 至 `https://YOUR-WORKER.workers.dev/api/shortcut`。Headers: `Authorization: Bearer YOUR_SHORTCUT_TOKEN`，`Content-Type: application/json`。JSON body 用 `{"op":"start","categoryId":"work"}` 开始工作计时，或 `{"op":"stop"}` 停止。其他分类 ID: learn, exercise, family, rest, other。相同类别已在计时时再次 start 不会额外创建；移动设备不需要 APP_TOKEN。不要分享包含密钥的快捷指令。
-
-## 测试与已知限制
-
-- `node worker/worker.test.mjs` 模拟 Notion API，测试认证、记录写入、重复 ID 重试、跨设备过期状态、删除、快捷指令权限。
-- 原型按需查询所有记录，适合个人低频使用；数据扩大后应加日期范围分页和缓存。Notion 无数据库事务，检测过期 active ID 和重复记录，但跨设备恰好同时写入无法完全保证原子性。若检测到多个活动计时，会停止云端同步并提示在 Notion 修复；切换计时若第二次写入失败，旧计时可能已结束。请先刷新再重试。需要强一致性时可采用 Durable Object 串行写入。
-- 尚未在真实 Cloudflare/Notion Integration 环境中部署验证。只在成功连接后使用云端模式。
+Notion 没有跨请求唯一约束，重复 ID 顺序重试会去重，但严格同时重试仍可能创建重复行；此时会报告冲突。不同点击使用不同记录 ID，不竞争同一个计数值。云端同步仍受 Notion API 速率限制；待同步事件持久化到当前浏览器并支持重试。生产端到端验证需要实际部署后的个人 APP_TOKEN，Token 不提交仓库。
