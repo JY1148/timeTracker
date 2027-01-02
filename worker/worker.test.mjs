@@ -15,7 +15,12 @@ globalThis.fetch=async(url,opt)=>{
 async function req(path='/api/state',body,token=env.APP_TOKEN,origin='https://jy1148.github.io'){
   const r=await worker.fetch(new Request('https://mock.workers.dev'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}),env);return {status:r.status,data:await r.json(),headers:r.headers};
 }
-assert.equal((await req('/api/state',null,'wrong')).status,401);assert.equal(calls,0);assert.equal((await req('/api/state',null,env.APP_TOKEN,'https://evil.example')).status,403);
+assert.equal((await req('/api/state',null,'wrong')).status,401);
+const savedToken=env.APP_TOKEN;delete env.APP_TOKEN;
+assert.equal((await req('/api/state',null,savedToken)).status,503);
+env.APP_TOKEN='  '+savedToken+'\n';
+assert.equal((await req('/api/state',null,savedToken)).status,200);
+env.APP_TOKEN=savedToken;calls=0;assert.equal(calls,0);assert.equal((await req('/api/state',null,env.APP_TOKEN,'https://evil.example')).status,403);
 let r=await req();assert.equal(r.status,200);assert.equal(r.data.categories[0].name,'工作');assert.equal(r.headers.get('Access-Control-Allow-Origin'),'https://jy1148.github.io');
 r=await req('/api/action',{op:'start',id:'s1',categoryId:'work',expectedActive:null});assert.equal(r.data.active.id,'s1');
 r=await req('/api/action',{op:'start',id:'s2',categoryId:'work',expectedActive:null});assert.equal(r.status,409);
