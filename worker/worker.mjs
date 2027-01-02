@@ -115,10 +115,13 @@ export default {
     const origin=req.headers.get('Origin')||'',path=new URL(req.url).pathname;
     if(origin&&origin!==ORIGIN)return reply({error:'Origin not allowed'},403);
     if(req.method==='OPTIONS')return new Response(null,{status:204,headers:reply({},200,origin).headers});
-    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:1},200,origin);
+    if(path==='/'&&req.method==='GET')return reply({service:'Time Tracker API',version:2},200,origin);
     const authorization=req.headers.get('Authorization')||'';const token=authorization.startsWith('Bearer ')?authorization.slice(7):'';
     const shortcut=path==='/api/shortcut';
-    if(!equalSecret(token,shortcut?env.SHORTCUT_TOKEN:env.APP_TOKEN))return reply({error:'Unauthorized'},401,origin);
+    const configured=shortcut?env.SHORTCUT_TOKEN:env.APP_TOKEN;
+    const secret=typeof configured==='string'?configured.trim():'';
+    if(secret.length<32||new TextEncoder().encode(secret).length>512)return reply({error:shortcut?'SHORTCUT_TOKEN is not configured correctly in the deployed Worker':'APP_TOKEN is missing or invalid in the deployed Worker. Check production Variables and Secrets, then deploy again.'},503,origin);
+    if(!equalSecret(token.trim(),secret))return reply({error:'Unauthorized: access key does not match the deployed Worker secret'},401,origin);
     try{
       if(path==='/api/state'&&req.method==='GET')return reply(stateOf(await snapshot(env)),200,origin);
       if((path==='/api/action'||shortcut)&&req.method==='POST'){
